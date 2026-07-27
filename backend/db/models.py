@@ -82,3 +82,20 @@ class Message(Base):
     content = Column(Text, nullable=False)
     tool_name = Column(String(64), nullable=True)                  # tool 消息时记录工具名
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+
+class Memory(Base):
+    """长期记忆表 — 对话结束后 AI 自动生成摘要并向量化存储"""
+    __tablename__ = "memories"
+
+    id = Column(String(32), primary_key=True, default=gen_uuid)
+    user_id = Column(String(32), ForeignKey("users.id"), nullable=False, index=True)
+    agent_id = Column(String(32), ForeignKey("agents.id"), nullable=True)
+    conversation_id = Column(String(32), ForeignKey("conversations.id"), nullable=False)
+    title = Column(String(256), nullable=False)                    # AI 自动生成的标题（≤10字）
+    summary = Column(Text, nullable=False)                         # 对话摘要（200字以内）
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+    # ORM 关系（支持预加载，避免 N+1 查询）
+    conversation = relationship("Conversation", backref="memories")
+    agent = relationship("Agent", backref="memories")

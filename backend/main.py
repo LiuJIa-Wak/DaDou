@@ -38,12 +38,14 @@ app.add_middleware(
 from api.agent import router as agent_router  # noqa: E402
 from api.auth import router as auth_router  # noqa: E402
 from api.chat import router as chat_router  # noqa: E402
+from api.memory_api import router as memory_router  # noqa: E402
 from api.rag import router as rag_router  # noqa: E402
 from api.tools_api import router as tools_router  # noqa: E402
 
 app.include_router(auth_router)
 app.include_router(agent_router)
 app.include_router(chat_router)
+app.include_router(memory_router)
 app.include_router(rag_router)
 app.include_router(tools_router)
 
@@ -56,4 +58,9 @@ async def health_check():
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run("main:app", host=settings.HOST, port=settings.PORT, reload=settings.DEBUG)
+    uvicorn.run(
+        "main:app",
+        host=settings.HOST,
+        port=settings.PORT,
+        reload=settings.DEBUG,
+    )

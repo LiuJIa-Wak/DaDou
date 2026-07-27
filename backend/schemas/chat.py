@@ -10,6 +10,7 @@ class ChatRequest(BaseModel):
     conversation_id: str | None = Field(None, description="对话 ID，不传则创建新对话")
     history: list[dict] = Field(default_factory=list, description="历史消息列表")
     document_ids: list[str] | None = Field(None, description="知识库文档 ID 列表，传入后自动注入上下文")
+    previous_conversation_id: str | None = Field(None, description="上一个对话 ID，传入后自动为该对话生成长期记忆")
 
 
 class ConversationCreate(BaseModel):

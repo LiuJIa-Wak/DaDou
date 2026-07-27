@@ -280,3 +280,132 @@ def search_similar(
         })
 
     return docs
+
+
+# ========== 长期记忆向量存储（独立 collection，与文档隔离）==========
+
+def _get_memory_collection_name(user_id: str) -> str:
+    """记忆专属 Collection 名称"""
+    return f"memories_{user_id}"
+
+
+def _get_memory_collection(user_id: str):
+    """获取或创建用户的记忆 Collection"""
+    client = _get_client()
+    name = _get_memory_collection_name(user_id)
+    try:
+        return client.get_collection(name)
+    except Exception:
+        return client.create_collection(name)
+
+
+def add_memory_vector(
+    memory_id: str,
+    user_id: str,
+    title: str,
+    summary: str,
+    embedding: list[float],
+) -> bool:
+    """将一条记忆向量存入 ChromaDB
+
+    Args:
+        memory_id: 记忆记录 ID（与 DB 中 Memory.id 一致）
+        user_id: 用户 ID
+        title: 记忆标题
+        summary: 记忆摘要（也作为向量检索的 document 内容）
+        embedding: 摘要的向量
+
+    Returns:
+        是否成功
+    """
+    try:
+        collection = _get_memory_collection(user_id)
+        # 使用 upsert 支持幂等：重复 memory_id 时更新而非报错
+        collection.upsert(
+            ids=[memory_id],
+            embeddings=[embedding],
+            documents=[f"{title}\n{summary}"],
+            metadatas=[{
+                "memory_id": memory_id,
+                "user_id": user_id,
+                "title": title,
+                "summary": summary,
+            }],
+        )
+        logger.info(f"记忆向量已存储: memory_id={memory_id}, title={title}")
+        return True
+    except Exception as e:
+        logger.error(f"存储记忆向量失败: {e}")
+        return False
+
+
+def search_memories(
+    query_embedding: list[float],
+    user_id: str,
+    top_k: int = 3,
+) -> list[dict]:
+    """语义检索用户的历史记忆
+
+    Args:
+        query_embedding: 用户当前消息的向量
+        user_id: 用户 ID
+        top_k: 返回最相关的记忆数量
+
+    Returns:
+        [{memory_id, title, summary, score}, ...] 按相似度降序
+    """
+    collection = _get_memory_collection(user_id)
+    try:
+        results = collection.query(
+            query_embeddings=[query_embedding],
+            n_results=top_k,
+            include=["metadatas", "documents", "distances"],
+        )
+    except Exception as e:
+        logger.warning(f"检索记忆失败（可能 collection 不存在）: {e}")
+        return []
+
+    if not results or not results.get("ids") or not results["ids"][0]:
+        return []
+
+    docs = []
+    ids_list = results["ids"][0]
+    metas_list = results["metadatas"][0]
+    distances_list = results["distances"][0]
+
+    for i in range(len(ids_list)):
+        meta = metas_list[i] if i < len(metas_list) else {}
+        docs.append({
+            "memory_id": meta.get("memory_id", ids_list[i]),
+            "title": meta.get("title", ""),
+            "summary": meta.get("summary", ""),
+            "score": round(1 - distances_list[i], 4),
+        })
+
+    logger.info(f"记忆检索: 返回 {len(docs)} 条相关记忆")
+    return docs
+
+
+def delete_memory_vector(memory_id: str, user_id: str) -> bool:
+    """从向量库中删除一条记忆"""
+    collection = _get_memory_collection(user_id)
+    try:
+        collection.delete(ids=[memory_id])
+        logger.info(f"已删除记忆向量: memory_id={memory_id}")
+        return True
+    except Exception as e:
+        logger.warning(f"删除记忆向量失败: {e}")
+        return False
+
+
+def clear_memory_vectors(user_id: str) -> bool:
+    """清空用户的所有记忆向量"""
+    client = _get_client()
+    name = _get_memory_collection_name(user_id)
+    try:
+        client.delete_collection(name)
+        logger.info(f"已清空用户 {user_id} 的记忆向量库")
+        return True
+    except Exception as e:
+        logger.warning(f"清空记忆向量库失败（可能不存在）: {e}")
+        return False

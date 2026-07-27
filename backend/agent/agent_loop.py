@@ -1,10 +1,13 @@
-"""自研 Agent Loop — 核心 Function Call 循环逻辑
+"""Agent Loop — 基于 LangGraph StateGraph 的 ReAct 循环
 
-实现 OpenAI 兼容的 Function Calling 流程：
-1. 非流式调用 LLM，检测是否需要工具调用
-2. 需要工具：执行工具 → 结果回填 → 第二轮流式调用
-3. 无需工具：直接流式返回
-4. 支持最多 5 轮工具调用迭代（工具链式调用）
+流程:
+  1. 格式化消息 + 过滤工具
+  2. 无工具 → 直接流式输出
+  3. 有工具 → LangGraph 跑 ReAct 循环（非流式）
+     ├─ agent 节点: LLM 推理 → 检测 tool_calls
+     ├─ tools 节点: 执行工具 → 结果回填
+     └─ 循环直到无 tool_calls 或超限
+  4. 最终流式调用 LLM 生成回复
 """
 
 import json
@@ -12,12 +15,10 @@ from typing import AsyncGenerator
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
+from agent.graph import MAX_ITERATIONS, build_react_graph
 from core.llm_client import get_qwen_client
 from core.logger import logger
-from tools.definitions import TOOL_DEFINITIONS, get_tool_definition
-from tools.registry import execute_tool
-
-MAX_ITERATIONS = 5
+from tools.definitions import get_tool_definition
 
 
 def _format_messages(
@@ -31,7 +32,6 @@ def _format_messages(
     if system_prompt:
         messages.append(SystemMessage(content=system_prompt))
 
-    # 历史消息（user / assistant / tool 角色交替）
     for msg in history:
         role = msg.get("role", "")
         content = msg.get("content", "")
@@ -45,14 +45,13 @@ def _format_messages(
                 tool_call_id=msg.get("tool_call_id", ""),
             ))
 
-    # 当前用户消息
     messages.append(HumanMessage(content=user_message))
 
     return messages
 
 
 def _filter_tools(tool_names: list[str] | None) -> list[dict]:
-    """根据名称列表过滤工具定义，返回 LLM 可用的工具列表"""
+    """根据名称列表过滤工具定义，返回 OpenAI Function Calling 格式"""
     if not tool_names:
         return []
 
@@ -60,7 +59,6 @@ def _filter_tools(tool_names: list[str] | None) -> list[dict]:
     for name in tool_names:
         tool_def = get_tool_definition(name)
         if tool_def:
-            # 转换为 OpenAI Function Calling 格式
             filtered.append({
                 "type": "function",
                 "function": {
@@ -88,24 +86,16 @@ async def agent_loop_stream(
     model: str | None = None,
     temperature: float = 0.7,
 ) -> AsyncGenerator[str, None]:
-    """Agent Loop 主循环，流式生成 SSE 事件
+    """Agent Loop 主入口，流式生成 SSE 事件
 
-    Args:
-        system_prompt: 系统提示词
-        user_message: 当前用户提问
-        history: 对话历史 [{"role": "user/assistant/tool", "content": "..."}]
-        tool_names: 启用的工具名称列表，None 表示无工具
-        user_id: 当前用户 ID
-        api_key: 用户自定义 API Key
-        base_url: 用户自定义 Base URL
-        model: 模型名
-        temperature: 温度参数
-
-    Yields:
-        SSE 格式字符串
+    使用 LangGraph StateGraph 管理 ReAct 循环:
+      - agent 节点负责 LLM 推理和 tool_calls 检测
+      - tools 节点负责执行工具调用
+      - 条件边根据 tool_calls 决定继续循环还是结束
+      - 循环结束后，由本函数做最终流式输出
     """
-    tools = _filter_tools(tool_names)
     messages = _format_messages(system_prompt, history, user_message)
+    tools = _filter_tools(tool_names)
 
     client_kwargs = dict(
         api_key=api_key,
@@ -114,92 +104,87 @@ async def agent_loop_stream(
         temperature=temperature,
     )
 
-    iteration = 0
-    while iteration < MAX_ITERATIONS:
-        iteration += 1
-        logger.debug(f"Agent Loop 第 {iteration} 轮，消息数: {len(messages)}，工具数: {len(tools)}")
+    # ================================================================
+    # 路径 A: 无工具 → 直接流式输出
+    # ================================================================
+    if not tools:
+        stream_client = get_qwen_client(streaming=True, **client_kwargs)
+        for chunk in stream_client.stream(messages):
+            if chunk.content:
+                yield _build_sse_event("token", {"content": chunk.content})
+        yield _build_sse_event("done", {})
+        return
 
-        # ========== 第 1 步：非流式调用，检测 tool_calls ==========
-        non_stream_client = get_qwen_client(streaming=False, **client_kwargs)
-        invoke_kwargs = {}
-        if tools:
-            invoke_kwargs["tools"] = tools
-            invoke_kwargs["tool_choice"] = "auto"
+    # ================================================================
+    # 路径 B: 有工具 → LangGraph ReAct 循环
+    # ================================================================
+    non_stream_llm = get_qwen_client(streaming=False, **client_kwargs)
+    graph = build_react_graph(
+        llm=non_stream_llm,
+        tools=tools,
+        user_id=user_id,
+        api_key=api_key,
+        base_url=base_url,
+    )
 
-        response: AIMessage = non_stream_client.invoke(messages, **invoke_kwargs)
+    initial_state = {
+        "messages": list(messages),
+        "iteration": 0,
+    }
 
-        # 将 assistant 消息加入历史
-        messages.append(response)
+    had_tool_calls = False
+    error_msg: str | None = None
 
-        # ========== 第 2 步：处理 tool_calls ==========
-        if response.tool_calls:
-            tool_calls = response.tool_calls
+    # stream_mode="updates" 每次 yield 一个 {node_name: state_update}
+    async for chunk in graph.astream(initial_state, stream_mode="updates"):
+        for node_name, state_update in chunk.items():
+            if node_name == "agent":
+                # agent 节点的 state_update 包含 {"messages": [AIMessage], "iteration": N}
+                updated_msgs = state_update.get("messages", [])
+                last_msg = updated_msgs[-1] if updated_msgs else None
 
-            for tc in tool_calls:
-                tool_name = tc.get("name", "unknown")
-                tool_args = tc.get("args", {})
-                tool_call_id = tc.get("id", "")
+                if isinstance(last_msg, AIMessage) and last_msg.tool_calls:
+                    had_tool_calls = True
+                    # 通知前端每个工具的开始
+                    for tc in last_msg.tool_calls:
+                        yield _build_sse_event("tool_start", {
+                            "tool_name": tc.get("name", "unknown"),
+                            "arguments": tc.get("args", {}),
+                        })
 
-                # 通知前端工具调用开始
-                yield _build_sse_event("tool_start", {
-                    "tool_name": tool_name,
-                    "arguments": tool_args,
-                })
+            elif node_name == "tools":
+                # tools 节点的 state_update 包含 {"messages": [ToolMessage, ...]}
+                tool_msgs = state_update.get("messages", [])
+                for tm in tool_msgs:
+                    if isinstance(tm, ToolMessage):
+                        yield _build_sse_event("tool_end", {
+                            "tool_name": getattr(tm, "name", "") or "",
+                            "result": (tm.content or "")[:500],
+                            "result_full": tm.content or "",
+                        })
 
-                logger.info(f"执行工具: {tool_name}, 参数: {tool_args}")
+    # ================================================================
+    # 检查是否超限（最后一次 agent 响应仍有 tool_calls）
+    # ================================================================
+    # 获取 graph 执行结束后的完整状态，取最后一条消息判断
+    final_state = await graph.ainvoke(initial_state)
+    final_msgs = final_state["messages"]
+    last_msg = final_msgs[-1] if final_msgs else None
 
-                # 执行工具
-                try:
-                    result = await execute_tool(
-                        name=tool_name,
-                        arguments=tool_args,
-                        user_id=user_id,
-                        api_key=api_key,
-                        base_url=base_url,
-                    )
-                except Exception as e:
-                    result = f"工具执行异常: {str(e)}"
-                    logger.error(f"工具 {tool_name} 执行失败: {e}")
+    if isinstance(last_msg, AIMessage) and last_msg.tool_calls:
+        # 超限：最后一条消息仍有 tool_calls 但迭代已达上限
+        yield _build_sse_event("error", {
+            "message": f"工具调用超过最大轮次限制（{MAX_ITERATIONS}）",
+        })
+        return
 
-                # 通知前端工具执行完成
-                yield _build_sse_event("tool_end", {
-                    "tool_name": tool_name,
-                    "result": result[:500],  # 前端展示截断
-                    "result_full": result,
-                })
+    # ================================================================
+    # 最终流式输出
+    # ================================================================
+    # 合并所有消息（包括工具调用的往返结果）一次性传给 LLM 做最终回复
+    stream_client = get_qwen_client(streaming=True, **client_kwargs)
+    for chunk in stream_client.stream(final_msgs):
+        if chunk.content:
+            yield _build_sse_event("token", {"content": chunk.content})
 
-                # 将工具结果加入消息历史
-                messages.append(ToolMessage(
-                    content=result,
-                    tool_call_id=tool_call_id,
-                ))
-
-            # 继续下一轮（第二轮将使用流式输出最终答案）
-            continue
-
-        # ========== 第 3 步：无 tool_calls → 流式输出最终答案 ==========
-        else:
-            content = response.content or ""
-
-            if iteration == 1:
-                # 第一轮就无需工具：直接返回了完整内容，模拟流式输出
-                # 按字符逐字输出，模拟流式效果
-                chunk_size = 3  # 每次输出 3 个字符
-                for i in range(0, len(content), chunk_size):
-                    chunk = content[i:i + chunk_size]
-                    yield _build_sse_event("token", {"content": chunk})
-            else:
-                # 工具调用后第二轮：使用真正的流式输出获取最终答案
-                stream_client = get_qwen_client(streaming=True, **client_kwargs)
-                for chunk in stream_client.stream(messages):
-                    if chunk.content:
-                        yield _build_sse_event("token", {"content": chunk.content})
-
-            # 结束
-            yield _build_sse_event("done", {})
-            return
-
-    # 超出最大迭代次数
-    yield _build_sse_event("error", {
-        "message": f"工具调用超过最大轮次限制（{MAX_ITERATIONS}）",
-    })
+    yield _build_sse_event("done", {})
