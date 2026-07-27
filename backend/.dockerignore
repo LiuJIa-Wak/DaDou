@@ -1,0 +1,11 @@
+# Docker 忽略文件
+__pycache__/
+*.pyc
+*.pyo
+.env.local
+.git/
+data/
+uploads/
+*.db
+*.db-journal
+*.db-wal

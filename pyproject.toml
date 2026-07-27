@@ -1,0 +1,18 @@
+[project]
+name = "dadou"
+version = "0.1.0"
+description = "Add your description here"
+requires-python = ">=3.13"
+dependencies = [
+    "chromadb>=1.5.9",
+    "cryptography>=49.0.0",
+    "dashscope>=1.26.4",
+    "db>=0.1.1",
+    "fastapi>=0.139.2",
+    "langchain-core>=1.5.0",
+    "langchain-openai>=1.4.0",
+    "python-jose>=3.5.0",
+    "schemas>=0.7.1",
+    "sqlalchemy>=2.0.51",
+    "uvicorn>=0.51.0",
+]

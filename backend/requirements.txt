@@ -1,0 +1,15 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.34.0
+sqlalchemy>=2.0.36
+pydantic>=2.10.0
+pydantic-settings>=2.7.0
+python-jose[cryptography]>=3.3.0
+bcrypt>=4.0.0
+python-multipart>=0.0.19
+dashscope>=1.22.0
+langchain>=0.3.14
+langchain-openai>=0.3.0
+langchain-community>=0.3.14
+chromadb>=0.5.23
+pymupdf>=1.25.0
+cryptography>=44.0.0

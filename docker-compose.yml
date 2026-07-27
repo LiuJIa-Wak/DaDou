@@ -1,0 +1,35 @@
+# DaDou — Docker Compose 一键部署
+# 启动: docker compose up -d
+# 停止: docker compose down
+
+version: "3.9"
+
+services:
+  backend:
+    build: ./backend
+    container_name: dadou-backend
+    ports:
+      - "8000:8000"
+    env_file:
+      - ./backend/.env
+    volumes:
+      # 持久化数据（SQLite + ChromaDB + 上传文件）
+      - ./data/dadou.db:/app/data/dadou.db
+      - ./data/chroma:/app/data/chroma
+      - ./uploads:/app/uploads
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # 可选: 前端 Nginx 服务（如前端为静态文件）
+  # frontend:
+  #   build: ./frontend
+  #   container_name: dadou-frontend
+  #   ports:
+  #     - "3000:80"
+  #   depends_on:
+  #     - backend
