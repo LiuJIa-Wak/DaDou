@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from core.security import decode_access_token
 from db.database import get_db
 from db.models import User
+from repositories import user_repo
 
 security = HTTPBearer()
 
@@ -35,7 +36,7 @@ def get_current_user(
             detail="Token 格式错误",
         )
 
-    user = db.query(User).filter(User.id == user_id).first()
+    user = user_repo.get_by_id(db, user_id)
     if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

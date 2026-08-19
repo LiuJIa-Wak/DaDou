@@ -1,5 +1,6 @@
 """LLM 客户端 — DashScope Qwen 封装（OpenAI 兼容模式）"""
 
+from langchain_core.messages import SystemMessage, HumanMessage
 from langchain_openai import ChatOpenAI
 
 from core.config import settings
@@ -30,11 +31,17 @@ def get_qwen_client(
     )
 
 
-def get_embedding_client() -> ChatOpenAI:
-    """获取 Embedding 客户端（非流式，仅用于生成向量）"""
-    return ChatOpenAI(
-        api_key=settings.DASHSCOPE_API_KEY,
-        base_url=settings.DASHSCOPE_BASE_URL,
-        model=settings.QWEN_EMBEDDING_MODEL,
-        streaming=False,
-    )
+def llm_tool_call(
+    system_prompt: str,
+    user_text: str,
+    api_key: str | None = None,
+    base_url: str | None = None,
+) -> str:
+    """工具调用专用：同步 LLM 调用（非流式），返回文本结果"""
+    client = get_qwen_client(api_key=api_key, base_url=base_url, streaming=False)
+    messages = [
+        SystemMessage(content=system_prompt),
+        HumanMessage(content=user_text),
+    ]
+    response = client.invoke(messages)
+    return response.content

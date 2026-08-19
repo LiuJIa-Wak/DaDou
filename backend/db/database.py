@@ -5,13 +5,10 @@ from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from core.config import settings
 
-# 确保 data 目录存在
-import os
-os.makedirs(os.path.dirname(settings.DATABASE_URL.replace("sqlite:///", "./")), exist_ok=True)
-
 engine = create_engine(
     settings.DATABASE_URL,
-    connect_args={"check_same_thread": False},  # SQLite 需要
+    pool_size=5,           # MySQL 连接池
+    pool_recycle=3600,     # 1小时回收连接）
     echo=settings.DEBUG,
 )
 

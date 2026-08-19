@@ -33,19 +33,37 @@ def get_embeddings(texts: list[str]) -> list[list[float]] | None:
 
     for i in range(0, len(texts), batch_size):
         batch = texts[i:i + batch_size]
-        resp = TextEmbedding.call(
-            model=settings.QWEN_EMBEDDING_MODEL,
-            input=batch,
-        )
+
+        # 网络异常兜底：DNS 解析失败、超时等不抛到上层
+        try:
+            resp = TextEmbedding.call(
+                model=settings.QWEN_EMBEDDING_MODEL,
+                input=batch,
+            )
+        except Exception as e:
+            logger.error(f"Embedding 网络异常: {e}")
+            time.sleep(1)
+            try:
+                resp = TextEmbedding.call(
+                    model=settings.QWEN_EMBEDDING_MODEL,
+                    input=batch,
+                )
+            except Exception as e2:
+                logger.error(f"Embedding 重试仍失败: {e2}")
+                return None
 
         if resp.status_code != 200:
             logger.error(f"Embedding 请求失败: {resp.code} - {resp.message}")
             # 重试一次
             time.sleep(1)
-            resp = TextEmbedding.call(
-                model=settings.QWEN_EMBEDDING_MODEL,
-                input=batch,
-            )
+            try:
+                resp = TextEmbedding.call(
+                    model=settings.QWEN_EMBEDDING_MODEL,
+                    input=batch,
+                )
+            except Exception as e:
+                logger.error(f"Embedding 重试网络异常: {e}")
+                return None
             if resp.status_code != 200:
                 logger.error(f"Embedding 重试仍失败: {resp.code}")
                 return None

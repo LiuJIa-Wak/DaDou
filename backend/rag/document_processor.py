@@ -1,50 +1,12 @@
-"""文档处理器 — 文本提取 + 切片"""
+"""文档处理器 — 文本切片"""
 
-import os
 import re
-from pathlib import Path
 
 from core.config import settings
 from core.logger import logger
 
-# 切片参数
-CHUNK_SIZE = 500       # 每块字符数
-CHUNK_OVERLAP = 50     # 块间重叠字符数
 
-
-def extract_text(file_path: str) -> str:
-    """从文件中提取纯文本
-
-    支持: .txt, .md, .pdf
-    """
-    ext = Path(file_path).suffix.lower()
-
-    if ext == ".pdf":
-        import fitz
-        doc = fitz.open(file_path)
-        text_parts = []
-        for page in doc:
-            text_parts.append(page.get_text())
-        doc.close()
-        return "\n\n".join(text_parts)
-
-    elif ext in (".txt", ".md", ".markdown"):
-        # 尝试多种编码
-        for encoding in ["utf-8", "gbk", "gb2312", "latin-1"]:
-            try:
-                with open(file_path, "r", encoding=encoding) as f:
-                    return f.read()
-            except UnicodeDecodeError:
-                continue
-        # 最后的兜底
-        with open(file_path, "r", encoding="utf-8", errors="replace") as f:
-            return f.read()
-
-    else:
-        raise ValueError(f"不支持的文件类型: {ext}")
-
-
-def chunk_text(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP) -> list[str]:
+def chunk_text(text: str, chunk_size: int = settings.CHUNK_SIZE, overlap: int = settings.CHUNK_OVERLAP) -> list[str]:
     """将长文本切分为重叠的文本块
 
     策略：
@@ -92,34 +54,9 @@ def chunk_text(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = CHUNK_OVE
     final_chunks = []
     for chunk in chunks:
         chunk = chunk.strip()
-        if len(chunk) < 10:  # 过滤过短的无意义块
+        if len(chunk) < 10:  # 过滤过短无意义块
             continue
         final_chunks.append(chunk)
 
     logger.info(f"文本切片完成: {len(text)} 字符 → {len(final_chunks)} 块")
     return final_chunks
-
-
-def save_upload_file(file_content: bytes, filename: str, user_id: str) -> str:
-    """保存上传文件到用户目录
-
-    Returns:
-        文件的绝对路径
-    """
-    user_dir = Path(settings.UPLOAD_DIR) / user_id
-    user_dir.mkdir(parents=True, exist_ok=True)
-
-    # 安全文件名
-    safe_name = Path(filename).name
-    file_path = user_dir / safe_name
-
-    # 如已存在则覆盖
-    with open(file_path, "wb") as f:
-        f.write(file_content)
-
-    return str(file_path)
-
-
-def get_user_upload_dir(user_id: str) -> Path:
-    """获取用户上传目录"""
-    return Path(settings.UPLOAD_DIR) / user_id

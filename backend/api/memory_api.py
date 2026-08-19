@@ -1,139 +1,160 @@
-"""长期记忆 API 路由"""
+"""长期记忆 & 关系图接口路由"""
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from api.dependencies import get_current_user
-from core.encryption import decrypt_api_key
-from core.logger import logger
 from db.database import get_db
-from db.models import Agent, Conversation, Memory, User
-from schemas.memory import MemoryGenerateRequest, MemoryResponse
-from services.memory_service import (
-    clear_all_memories,
-    delete_memory_by_id,
-    generate_memory_from_conversation,
+from db.models import User
+from rag.chroma_store import delete_memory_vector
+from repositories import memory_repo, project_repo
+from schemas.graph import (
+    GraphEdge,
+    GraphNode,
+    GraphResponse,
+    LongTermCharacter,
+    LongTermMemoryResponse,
+    LongTermRelation,
+    LongTermSetting,
 )
 
-router = APIRouter(prefix="/api/memory", tags=["memory"])
+router = APIRouter(prefix="/api", tags=["memory"])
 
 
-@router.get("", response_model=list[MemoryResponse])
-def list_memories(
+def _iso(dt) -> str:
+    return dt.isoformat() if dt else ""
+
+
+@router.get("/projects/{project_id}/graph", response_model=GraphResponse)
+def get_graph(
+    project_id: str,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """获取当前用户的所有记忆列表（按时间倒序）"""
-    memories = (
-        db.query(Memory)
-        .filter(Memory.user_id == current_user.id)
-        .order_by(Memory.created_at.desc())
-        .all()
-    )
+    """获取人物关系图数据（节点 = 人物，边 = 关系）"""
+    project = project_repo.get_by_id(db, project_id, current_user.id)
+    if not project:
+        raise HTTPException(status_code=404, detail="项目不存在")
 
-    # 批量加载关联数据（避免 N+1 查询）
-    conv_ids = [m.conversation_id for m in memories]
-    convs = {
-        c.id: c
-        for c in db.query(Conversation).filter(Conversation.id.in_(conv_ids)).all()
-    }
-    agent_ids = [c.agent_id for c in convs.values() if c.agent_id]
-    agents = {
-        a.id: a
-        for a in db.query(Agent).filter(Agent.id.in_(agent_ids)).all()
-    } if agent_ids else {}
+    characters = memory_repo.list_characters(db, project_id)
+    relations = memory_repo.list_relations(db, project_id)
 
-    result = []
-    for m in memories:
-        conv = convs.get(m.conversation_id)
-        conv_title = conv.title if conv else ""
-        agent_name = ""
-        if conv and conv.agent_id:
-            agent = agents.get(conv.agent_id)
-            if agent:
-                agent_name = agent.name
-
-        result.append(MemoryResponse(
-            id=m.id,
-            title=m.title,
-            summary=m.summary,
-            conversation_id=m.conversation_id,
-            conversation_title=conv_title,
-            agent_name=agent_name,
-            created_at=m.created_at.isoformat() if m.created_at else "",
-        ))
-
-    return result
-
-
-@router.post("/generate", status_code=status.HTTP_201_CREATED)
-def generate_memory(
-    body: MemoryGenerateRequest,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """为指定对话生成长期记忆
-
-    前端在用户切换到新对话时调用此接口，对刚结束的对话生成摘要。
-    """
-    # 验证对话归属
-    conv = (
-        db.query(Conversation)
-        .filter(
-            Conversation.id == body.conversation_id,
-            Conversation.user_id == current_user.id,
+    nodes = [
+        GraphNode(id=c.id, name=c.name, description=c.description)
+        for c in characters
+    ]
+    edges = [
+        GraphEdge(
+            id=r.id,
+            source=r.source_name,
+            target=r.target_name,
+            relation=r.relation,
+            description=r.description or "",
         )
-        .first()
-    )
-    if not conv:
-        raise HTTPException(status_code=404, detail="对话不存在")
+        for r in relations
+    ]
 
-    # 解密 API Key（捕获异常避免 500）
-    try:
-        api_key = decrypt_api_key(current_user.api_key) if current_user.api_key else None
-    except Exception as e:
-        logger.error(f"API Key 解密失败: {e}")
-        api_key = None
-    base_url = current_user.api_base_url or None
+    return GraphResponse(nodes=nodes, edges=edges)
 
-    memory = generate_memory_from_conversation(
-        conversation_id=body.conversation_id,
-        user_id=current_user.id,
-        db=db,
-        api_key=api_key,
-        base_url=base_url,
-    )
 
-    if memory is None:
-        raise HTTPException(
-            status_code=400,
-            detail="记忆生成失败：对话消息不足或已存在记忆",
+@router.get(
+    "/projects/{project_id}/long-term-memory",
+    response_model=LongTermMemoryResponse,
+)
+def list_long_term_memory(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """获取项目全部长期记忆（人物 / 关系 / 设定）"""
+    project = project_repo.get_by_id(db, project_id, current_user.id)
+    if not project:
+        raise HTTPException(status_code=404, detail="项目不存在")
+
+    characters = [
+        LongTermCharacter(
+            id=c.id, name=c.name, description=c.description,
+            created_at=_iso(c.created_at), updated_at=_iso(c.updated_at),
         )
+        for c in memory_repo.list_characters(db, project_id)
+    ]
+    relations = [
+        LongTermRelation(
+            id=r.id, source_name=r.source_name, target_name=r.target_name,
+            relation=r.relation, description=r.description or "",
+            created_at=_iso(r.created_at), updated_at=_iso(r.updated_at),
+        )
+        for r in memory_repo.list_relations(db, project_id)
+    ]
+    settings = [
+        LongTermSetting(
+            id=s.id, category=s.category, name=s.name, content=s.content,
+            created_at=_iso(s.created_at), updated_at=_iso(s.updated_at),
+        )
+        for s in memory_repo.list_story_settings(db, project_id)
+    ]
 
-    return {
-        "id": memory.id,
-        "title": memory.title,
-        "summary": memory.summary,
-    }
+    return LongTermMemoryResponse(characters=characters, relations=relations, settings=settings)
 
 
-@router.delete("/clear", status_code=status.HTTP_204_NO_CONTENT)
-def clear_memories(
+@router.delete(
+    "/projects/{project_id}/characters/{character_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_character(
+    project_id: str,
+    character_id: str,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """清空当前用户的所有记忆"""
-    count = clear_all_memories(current_user.id, db)
-    logger.info(f"用户 {current_user.username} 清空了 {count} 条记忆")
+    """删除人物（含向量）"""
+    project = project_repo.get_by_id(db, project_id, current_user.id)
+    if not project:
+        raise HTTPException(status_code=404, detail="项目不存在")
+    character = memory_repo.get_character_by_id(db, character_id, project_id)
+    if not character:
+        raise HTTPException(status_code=404, detail="人物不存在")
+    memory_repo.delete_character(db, character)
+    delete_memory_vector(project_id, character_id)
 
 
-@router.delete("/{memory_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_memory(
-    memory_id: str,
+@router.delete(
+    "/projects/{project_id}/relations/{relation_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_relation(
+    project_id: str,
+    relation_id: str,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """删除单条记忆"""
-    success = delete_memory_by_id(memory_id, current_user.id, db)
-    if not success:
-        raise HTTPException(status_code=404, detail="记忆不存在")
+    """删除人物关系（含向量）"""
+    project = project_repo.get_by_id(db, project_id, current_user.id)
+    if not project:
+        raise HTTPException(status_code=404, detail="项目不存在")
+    relation = memory_repo.get_relation_by_id(db, relation_id, project_id)
+    if not relation:
+        raise HTTPException(status_code=404, detail="关系不存在")
+    memory_repo.delete_relation(db, relation)
+    delete_memory_vector(project_id, relation_id)
+
+
+@router.delete(
+    "/projects/{project_id}/story-settings/{setting_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_story_setting(
+    project_id: str,
+    setting_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """删除小说设定（含向量）"""
+    project = project_repo.get_by_id(db, project_id, current_user.id)
+    if not project:
+        raise HTTPException(status_code=404, detail="项目不存在")
+    setting = memory_repo.get_story_setting_by_id(db, setting_id, project_id)
+    if not setting:
+        raise HTTPException(status_code=404, detail="设定不存在")
+    memory_repo.delete_story_setting(db, setting)
+    delete_memory_vector(project_id, setting_id)

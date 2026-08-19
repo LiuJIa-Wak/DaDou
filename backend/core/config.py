@@ -22,8 +22,8 @@ class Settings(BaseSettings):
     QWEN_MODEL: str = "qwen-plus"
     QWEN_EMBEDDING_MODEL: str = "text-embedding-v3"
 
-    # SQLite
-    DATABASE_URL: str = "sqlite:///./data/dadou.db"
+    # MySQL（默认值；.env 里可覆盖为其他连接串）
+    DATABASE_URL: str = "mysql+pymysql://root:1234@localhost:3306/dadou?charset=utf8mb4"
 
     # ChromaDB
     CHROMA_PERSIST_DIR: str = "./data/chroma"
@@ -38,6 +38,10 @@ class Settings(BaseSettings):
     class Config:
         env_file = ".env"
         env_file_encoding = "utf-8"
+
+    # 切片参数
+    CHUNK_SIZE: int = 500  # 每块字符数
+    CHUNK_OVERLAP: int = 50  # 块间重叠字符数
 
 
 settings = Settings()

@@ -8,6 +8,7 @@ from core.encryption import encrypt_api_key
 from core.security import create_access_token, hash_password, verify_password
 from db.database import get_db
 from db.models import User
+from repositories import user_repo
 from schemas.user import (
     TokenResponse,
     UserLogin,
@@ -22,8 +23,7 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 @router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
 def register(body: UserRegister, db: Session = Depends(get_db)):
     """用户注册"""
-    existing = db.query(User).filter(User.username == body.username).first()
-    if existing:
+    if user_repo.get_by_username(db, body.username):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="用户名已存在",
@@ -42,7 +42,7 @@ def register(body: UserRegister, db: Session = Depends(get_db)):
 @router.post("/login", response_model=TokenResponse)
 def login(body: UserLogin, db: Session = Depends(get_db)):
     """用户登录，返回 JWT Token"""
-    user = db.query(User).filter(User.username == body.username).first()
+    user = user_repo.get_by_username(db, body.username)
     if not user or not verify_password(body.password, user.password_hash):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

@@ -1,16 +1,22 @@
-"""全面回归测试脚本"""
-import requests, os, tempfile
+"""全面回归测试脚本 — DaDou 小说写作助手 v0.3"""
+
+import requests
 
 BASE = 'http://localhost:8000'
 errors = []
 
+
 def test(name, expected_status, resp):
     ok = resp.status_code == expected_status
     if not ok:
-        errors.append(f'FAIL {name}: expected {expected_status}, got {resp.status_code} -> {resp.text[:200]}')
+        errors.append(
+            f'FAIL {name}: expected {expected_status}, '
+            f'got {resp.status_code} -> {resp.text[:200]}'
+        )
         print(f'  FAIL {name}: {resp.status_code}')
     else:
         print(f'  OK   {name}: {resp.status_code}')
+
 
 # ========== 0. Health ==========
 print('=== 0. Health ===')
@@ -19,167 +25,179 @@ test('health', 200, r)
 
 # ========== 1. Auth ==========
 print('=== 1. Auth ===')
-r = requests.post(f'{BASE}/api/auth/register', json={'username':'tester01','password':'abc123'})
+r = requests.post(f'{BASE}/api/auth/register',
+                   json={'username': 'tester01', 'password': 'abc123'})
 test('register', 201, r)
 
-r = requests.post(f'{BASE}/api/auth/register', json={'username':'tester01','password':'abc123'})
+r = requests.post(f'{BASE}/api/auth/register',
+                   json={'username': 'tester01', 'password': 'abc123'})
 test('duplicate register', 409, r)
 
-r = requests.post(f'{BASE}/api/auth/register', json={'username':'tester03','password':'123'})
+r = requests.post(f'{BASE}/api/auth/register',
+                   json={'username': 'tester03', 'password': '123'})
 test('short password', 422, r)
 
-r = requests.post(f'{BASE}/api/auth/login', json={'username':'tester01','password':'abc123'})
+r = requests.post(f'{BASE}/api/auth/login',
+                   json={'username': 'tester01', 'password': 'abc123'})
 test('login', 200, r)
-token = r.json().get('access_token','') if r.status_code == 200 else ''
+token = r.json().get('access_token', '') if r.status_code == 200 else ''
 headers = {'Authorization': f'Bearer {token}'} if token else {}
 
-r = requests.post(f'{BASE}/api/auth/login', json={'username':'tester01','password':'wrong'})
+r = requests.post(f'{BASE}/api/auth/login',
+                   json={'username': 'tester01', 'password': 'wrong'})
 test('wrong password', 401, r)
 
 r = requests.get(f'{BASE}/api/auth/me', headers=headers)
 test('me', 200, r)
 
-r = requests.put(f'{BASE}/api/auth/me/llm', json={'api_key':'sk-test'}, headers=headers)
+r = requests.put(f'{BASE}/api/auth/me/llm',
+                  json={'api_key': 'sk-test'}, headers=headers)
 test('update llm', 200, r)
 if r.status_code == 200 and not r.json().get('has_custom_llm'):
     errors.append('BUG: has_custom_llm should be True after setting api_key')
 
 # ========== 2. User Isolation ==========
 print('=== 2. User Isolation ===')
-r = requests.post(f'{BASE}/api/auth/register', json={'username':'tester02','password':'abc456'})
+r = requests.post(f'{BASE}/api/auth/register',
+                   json={'username': 'tester02', 'password': 'abc456'})
 test('register user2', 201, r)
-r2 = requests.post(f'{BASE}/api/auth/login', json={'username':'tester02','password':'abc456'})
-token2 = r2.json().get('access_token','')
+r2 = requests.post(f'{BASE}/api/auth/login',
+                    json={'username': 'tester02', 'password': 'abc456'})
+token2 = r2.json().get('access_token', '')
 headers2 = {'Authorization': f'Bearer {token2}'}
 
-# ========== 3. Agents ==========
-print('=== 3. Agents ===')
-r = requests.post(f'{BASE}/api/agents', json={
-    'name': '小说助手', 'system_prompt': '你是小说分析助手',
-    'tools_json': '["document_reader","text_summarizer","keyword_extractor"]'
-}, headers=headers)
-test('create agent', 201, r)
-agent_id = r.json().get('id','') if r.status_code == 201 else None
-
-r = requests.get(f'{BASE}/api/agents', headers=headers)
-test('list agents', 200, r)
-
-if agent_id:
-    r = requests.get(f'{BASE}/api/agents/{agent_id}', headers=headers)
-    test('get agent', 200, r)
-
-r = requests.get(f'{BASE}/api/agents', headers=headers2)
-test('isolation: user2 sees empty', 200, r)
-if r.status_code == 200 and len(r.json()) != 0:
-    errors.append('BUG: 用户2看到了用户1的智能体')
-
-if agent_id:
-    r = requests.get(f'{BASE}/api/agents/{agent_id}', headers=headers2)
-    test('isolation: user2 cant access user1 agent', 404, r)
-
-if agent_id:
-    r = requests.put(f'{BASE}/api/agents/{agent_id}', json={'name': '深度小说助手'}, headers=headers)
-    test('update agent', 200, r)
-
-if agent_id:
-    r = requests.delete(f'{BASE}/api/agents/{agent_id}', headers=headers)
-    test('delete agent', 204, r)
-
-# ========== 4. Conversations ==========
-print('=== 4. Conversations ===')
-r = requests.post(f'{BASE}/api/agents', json={
-    'name': '测试助手', 'system_prompt': '你是一个测试助手',
-    'tools_json': '["calculator","text_summarizer"]'
-}, headers=headers)
-agent_id = r.json().get('id','') if r.status_code == 201 else None
-
-r = requests.post(f'{BASE}/api/chat/conversations', json={'title': '测试对话', 'agent_id': agent_id}, headers=headers)
-test('create conversation', 201, r)
-conv_id = r.json().get('id','') if r.status_code == 201 else None
-
-r = requests.get(f'{BASE}/api/chat/conversations', headers=headers)
-test('list conversations', 200, r)
-
-if conv_id:
-    r = requests.get(f'{BASE}/api/chat/conversations/{conv_id}/messages', headers=headers)
-    test('get messages', 200, r)
-
-r = requests.get(f'{BASE}/api/chat/conversations', headers=headers2)
-test('isolation: user2 conv empty', 200, r)
-if r.status_code == 200 and len(r.json()) != 0:
-    errors.append('BUG: 用户2看到了用户1的对话')
-
-if conv_id:
-    r = requests.delete(f'{BASE}/api/chat/conversations/{conv_id}', headers=headers)
-    test('delete conversation', 204, r)
-
-# ========== 5. Tools ==========
-print('=== 5. Tools ===')
+# ========== 3. Tools ==========
+print('=== 3. Tools ===')
 r = requests.get(f'{BASE}/api/tools', headers=headers)
 test('list tools', 200, r)
 if r.status_code == 200:
     tools = r.json().get('tools', [])
-    if len(tools) != 8:
-        errors.append(f'BUG: expected 8 tools, got {len(tools)}')
+    if len(tools) != 12:
+        errors.append(f'BUG: expected 12 tools, got {len(tools)}')
 
-# ========== 6. RAG ==========
-print('=== 6. RAG ===')
-with tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False, encoding='utf-8') as f:
-    f.write('人工智能是计算机科学的一个分支。机器学习是人工智能的核心技术。深度学习基于神经网络。')
-    tmp_txt = f.name
+# ========== 5. Novel Projects ==========
+print('=== 5. Novel Projects ===')
+r = requests.post(f'{BASE}/api/projects', json={
+    'title': '测试小说', 'genre': '玄幻',
+    'synopsis': '一个测试项目', 'word_count_target': 100000,
+}, headers=headers)
+test('create project', 201, r)
+project_id = r.json().get('id', '') if r.status_code == 201 else None
 
-with open(tmp_txt, 'rb') as f:
-    r = requests.post(f'{BASE}/api/rag/upload', files={'file': ('ai.txt', f, 'text/plain')}, headers=headers)
-test('upload txt', 201, r)
-doc_id = r.json().get('id','') if r.status_code == 201 else None
+r = requests.get(f'{BASE}/api/projects', headers=headers)
+test('list projects', 200, r)
+if r.status_code == 200 and len(r.json()) == 0:
+    errors.append('BUG: project list should not be empty')
 
-r = requests.get(f'{BASE}/api/rag/documents', headers=headers)
-test('list documents', 200, r)
+if project_id:
+    r = requests.get(f'{BASE}/api/projects/{project_id}', headers=headers)
+    test('get project', 200, r)
 
-r = requests.post(f'{BASE}/api/rag/search', json={'query': '什么是机器学习', 'top_k': 3}, headers=headers)
-test('search', 200, r)
-if r.status_code == 200 and len(r.json().get('results', [])) == 0:
-    errors.append('BUG: RAG search returned 0 results')
+    r = requests.put(f'{BASE}/api/projects/{project_id}',
+                      json={'title': '测试小说v2'}, headers=headers)
+    test('update project', 200, r)
 
-r = requests.get(f'{BASE}/api/rag/documents', headers=headers2)
-test('isolation: user2 docs empty', 200, r)
+r = requests.get(f'{BASE}/api/projects', headers=headers2)
+test('isolation: user2 sees empty projects', 200, r)
 if r.status_code == 200 and len(r.json()) != 0:
-    errors.append('BUG: 用户2看到了用户1的文档')
+    errors.append('BUG: 用户2看到了用户1的项目')
 
-if doc_id:
-    r = requests.delete(f'{BASE}/api/rag/documents/{doc_id}', headers=headers)
-    test('delete document', 204, r)
+# ========== 6. Chapters ==========
+print('=== 6. Chapters ===')
+if project_id:
+    r = requests.post(f'{BASE}/api/projects/{project_id}/chapters',
+                       json={'title': '第一章 觉醒'}, headers=headers)
+    test('create chapter', 201, r)
+    ch1_id = r.json().get('id', '') if r.status_code == 201 else None
 
-with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False, encoding='utf-8') as f:
-    f.write('{}')
-    tmp_json = f.name
-with open(tmp_json, 'rb') as f:
-    r = requests.post(f'{BASE}/api/rag/upload', files={'file': ('test.json', f, 'application/json')}, headers=headers)
-test('reject unsupported format', 400, r)
+    r = requests.post(f'{BASE}/api/projects/{project_id}/chapters',
+                       json={'title': '第二章 修炼'}, headers=headers)
+    test('create chapter 2', 201, r)
+    ch2_id = r.json().get('id', '') if r.status_code == 201 else None
 
-r = requests.delete(f'{BASE}/api/rag/clear', headers=headers)
-test('clear kb', 204, r)
+    if ch1_id:
+        r = requests.put(f'{BASE}/api/projects/{project_id}/chapters/{ch1_id}',
+                          json={'content': '天元大陆，青阳城。\n\n叶凡睁开双眼...',
+                                'title': '第一章 觉醒之日'},
+                          headers=headers)
+        test('update chapter content', 200, r)
+        if r.status_code == 200:
+            data = r.json()
+            if data.get('word_count', 0) == 0:
+                errors.append('BUG: word_count should be > 0 after saving content')
 
-os.unlink(tmp_txt)
-os.unlink(tmp_json)
+    r = requests.get(f'{BASE}/api/projects/{project_id}/chapters', headers=headers)
+    test('list chapters', 200, r)
+    if r.status_code == 200 and len(r.json()) != 2:
+        errors.append(f'BUG: expected 2 chapters, got {len(r.json())}')
 
-# ========== 7. Auth Required ==========
-print('=== 7. Auth Required ===')
-for method, path in [
+    # reorder
+    if ch1_id and ch2_id:
+        r = requests.patch(f'{BASE}/api/projects/{project_id}/chapters/reorder',
+                            json={'order': [ch2_id, ch1_id]}, headers=headers)
+        test('reorder chapters', 200, r)
+
+    if ch2_id:
+        r = requests.delete(
+            f'{BASE}/api/projects/{project_id}/chapters/{ch2_id}',
+            headers=headers)
+        test('delete chapter', 204, r)
+else:
+    ch1_id = None
+    print('  SKIP chapter tests (no project)')
+
+# ========== 7. Settings ==========
+print('=== 7. Settings ===')
+if project_id:
+    r = requests.post(f'{BASE}/api/projects/{project_id}/settings', json={
+        'category': 'character', 'name': '主角-叶凡',
+        'content': '18岁，叶家少主，天生神体',
+    }, headers=headers)
+    test('create setting', 201, r)
+    setting_id = r.json().get('id', '') if r.status_code == 201 else None
+
+    r = requests.get(f'{BASE}/api/projects/{project_id}/settings',
+                      headers=headers)
+    test('list settings', 200, r)
+
+    if setting_id:
+        r = requests.put(
+            f'{BASE}/api/projects/{project_id}/settings/{setting_id}',
+            json={'content': '18岁，叶家少主，觉醒天级灵脉'}, headers=headers)
+        test('update setting', 200, r)
+
+        r = requests.delete(
+            f'{BASE}/api/projects/{project_id}/settings/{setting_id}',
+            headers=headers)
+        test('delete setting', 204, r)
+
+# ========== 8. Writing Sessions ==========
+print('=== 8. Writing Sessions ===')
+if project_id:
+    r = requests.get(f'{BASE}/api/writing/projects/{project_id}/sessions',
+                      headers=headers)
+    test('list writing sessions', 200, r)
+
+# ========== 9. Auth Required ==========
+print('=== 9. Auth Required ===')
+auth_paths = [
     ('GET', '/api/auth/me'),
-    ('GET', '/api/agents'),
-    ('POST', '/api/agents'),
-    ('GET', '/api/chat/conversations'),
-    ('POST', '/api/chat/conversations'),
-    ('GET', '/api/rag/documents'),
-    ('POST', '/api/rag/search'),
-]:
+    ('GET', '/api/projects'),
+    ('POST', '/api/projects'),
+    ('GET', '/api/tools'),
+]
+for method, path in auth_paths:
     if method == 'GET':
         r = requests.get(f'{BASE}{path}')
     elif method == 'POST':
         r = requests.post(f'{BASE}{path}')
-    test(f'auth: {method} {path}', 401 if path != '/api/rag/upload' else 403, r)
-    # 403 for upload (multipart), 401 for rest
+    test(f'auth: {method} {path}', 401, r)
+
+# ========== Cleanup ==========
+print('=== Cleanup ===')
+if project_id:
+    r = requests.delete(f'{BASE}/api/projects/{project_id}', headers=headers)
+    test('delete project', 204, r)
 
 # ========== Summary ==========
 print()

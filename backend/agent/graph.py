@@ -12,11 +12,13 @@
      └──(无tool_calls)──▶ END     └──(超限)──▶ END
 """
 
-from langgraph.graph import StateGraph, END
+from langgraph.graph import StateGraph, START, END
 from langgraph.graph.message import add_messages
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from typing_extensions import TypedDict
 from typing import Annotated
+
+from sqlalchemy.orm import Session
 
 from core.logger import logger
 from tools.registry import execute_tool
@@ -24,9 +26,7 @@ from tools.registry import execute_tool
 MAX_ITERATIONS = 5
 
 
-# ============================================================
-# State 定义 — 图中流转的数据结构
-# ============================================================
+
 class AgentState(TypedDict):
     """Agent 状态
 
@@ -37,9 +37,7 @@ class AgentState(TypedDict):
     iteration: int
 
 
-# ============================================================
-# Node: agent — 调用 LLM 推理
-# ============================================================
+
 def _make_agent_node(llm, tools: list[dict]):
     """创建 agent 节点（闭包注入 LLM 和工具列表）"""
 
@@ -62,10 +60,15 @@ def _make_agent_node(llm, tools: list[dict]):
     return agent_node
 
 
-# ============================================================
-# Node: tools — 执行工具调用
-# ============================================================
-def _make_tools_node(user_id: str, api_key: str | None, base_url: str | None):
+
+def _make_tools_node(
+    user_id: str,
+    api_key: str | None,
+    base_url: str | None,
+    db: Session | None,
+    project_id: str | None,
+    chapter_id: str | None,
+):
     """创建工具执行节点（闭包注入用户上下文）"""
 
     async def tools_node(state: AgentState) -> dict:
@@ -76,9 +79,9 @@ def _make_tools_node(user_id: str, api_key: str | None, base_url: str | None):
         results: list[ToolMessage] = []
 
         for tc in last_msg.tool_calls:
-            tool_name = tc.get("name", "unknown")
-            tool_args = tc.get("args", {})
-            tool_call_id = tc.get("id", "")
+            tool_name = tc.get("name")
+            tool_args = tc.get("args")
+            tool_call_id = tc.get("id")
 
             logger.info(f"执行工具: {tool_name}, 参数: {tool_args}")
 
@@ -89,6 +92,9 @@ def _make_tools_node(user_id: str, api_key: str | None, base_url: str | None):
                     user_id=user_id,
                     api_key=api_key,
                     base_url=base_url,
+                    db=db,
+                    project_id=project_id,
+                    chapter_id=chapter_id,
                 )
             except Exception as e:
                 result = f"工具执行异常: {str(e)}"
@@ -106,9 +112,7 @@ def _make_tools_node(user_id: str, api_key: str | None, base_url: str | None):
     return tools_node
 
 
-# ============================================================
-# Conditional Edge: 决定下一步
-# ============================================================
+
 def _route_agent(state: AgentState) -> str:
     """agent 节点后的路由判断
 
@@ -117,7 +121,7 @@ def _route_agent(state: AgentState) -> str:
     超限 → 结束（外层发 error）
     """
     last_msg = state["messages"][-1]
-    iteration = state.get("iteration", 0)
+    iteration = state.get("iteration")
 
     if isinstance(last_msg, AIMessage) and last_msg.tool_calls:
         if iteration >= MAX_ITERATIONS:
@@ -128,15 +132,16 @@ def _route_agent(state: AgentState) -> str:
     return "end"
 
 
-# ============================================================
-# 构建 Graph
-# ============================================================
+
 def build_react_graph(
     llm,
     tools: list[dict],
     user_id: str,
-    api_key: str | None = None,
-    base_url: str | None = None,
+    api_key: str,
+    base_url: str,
+    db: Session,
+    project_id: str,
+    chapter_id: str,
 ):
     """构建 ReAct Agent 的 StateGraph
 
@@ -154,10 +159,9 @@ def build_react_graph(
 
     # 注册节点
     workflow.add_node("agent", _make_agent_node(llm, tools))
-    workflow.add_node("tools", _make_tools_node(user_id, api_key, base_url))
+    workflow.add_node("tools", _make_tools_node(user_id, api_key, base_url, db, project_id, chapter_id))
 
-    # 入口
-    workflow.set_entry_point("agent")
+    workflow.add_edge(START,"agent")
 
     # 条件边: agent → tools / end / error
     workflow.add_conditional_edges("agent", _route_agent, {
@@ -166,7 +170,7 @@ def build_react_graph(
         "error": END,
     })
 
-    # 普通边: tools → agent（循环回去继续推理）
+    # 普通边
     workflow.add_edge("tools", "agent")
 
     return workflow.compile()
